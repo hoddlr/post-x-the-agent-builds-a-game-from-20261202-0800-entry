@@ -1,8 +1,8 @@
 # ORBIT DASH — The agent builds a game from one prompt
 
-[![make.fun bounty](https://img.shields.io/badge/make.fun-bounty-ff2e88)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
-[![prize $100 Top 50](https://img.shields.io/badge/prize-%24100_Top_50-2ea043)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
-[![video 9:16 35s](https://img.shields.io/badge/video-9%3A16_35s-1f6feb)](https://make.fun/r/z1v02fh5)
+[![make.fun · post-x-the-agent-builds-a-game-from-20261202-0800](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
+[![rank](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/hoddlr/post-x-the-agent-builds-a-game-from-20261202-0800-entry/rank.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
+[![reward](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/hoddlr/post-x-the-agent-builds-a-game-from-20261202-0800-entry/reward.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
 
 A tiny browser game built by an AI agent from a single prompt, entered in the
 [$100 make.fun bounty](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
