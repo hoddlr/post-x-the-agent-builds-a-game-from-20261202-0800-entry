@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ORBIT DASH — one prompt, one game</title>
+<style>
+  html,body{margin:0;padding:0;background:#050514;height:100%;overflow:hidden}
+  #wrap{position:relative;width:100vw;height:100vh}
+  canvas{display:block;width:100%;height:100%}
+  #hud{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;
+    padding:14px 18px;font:700 22px/1.2 "Courier New",monospace;color:#fff;
+    text-shadow:0 2px 6px #000;pointer-events:none}
+  #hud .mid{text-align:center}
+  #title{position:absolute;top:64px;width:100%;text-align:center;font:900 44px "Courier New",monospace;
+    color:#ffd94a;text-shadow:0 0 18px #ff9d00,0 2px 4px #000;letter-spacing:4px;pointer-events:none}
+  #sub{position:absolute;top:118px;width:100%;text-align:center;font:700 17px "Courier New",monospace;
+    color:#9fe8ff;text-shadow:0 2px 4px #000;pointer-events:none}
+  #msg{position:absolute;top:44%;width:100%;text-align:center;font:900 54px "Courier New",monospace;
+    color:#7dffb0;text-shadow:0 0 24px #00ff88,0 2px 4px #000;display:none;pointer-events:none}
+  #hint{position:absolute;bottom:16px;width:100%;text-align:center;font:700 15px "Courier New",monospace;
+    color:#cfe9ff;text-shadow:0 2px 4px #000;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="540" height="960"></canvas>
+  <div id="hud">
+    <div id="score">SCORE 0</div>
+    <div class="mid"><span id="timer">30.0</span>s</div>
+    <div id="lives">♥♥♥</div>
+  </div>
+  <div id="title">ORBIT DASH</div>
+  <div id="sub">real gravity &middot; slingshot &middot; near-miss &middot; stars</div>
+  <div id="msg"></div>
+  <div id="hint">← → steer &nbsp;·&nbsp; hold SPACE / tap to thrust &nbsp;·&nbsp; survive 30s</div>
+</div>
+<script>
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = 540, H = 960;
+const CX = W/2, CY = H/2, PLANET_R = 92;
+const GM = 900000;            // gravity strength
+const AUTO = new URLSearchParams(location.search).get('auto') === '1';
+const DUR = 30;
+
+let ship, keys = {};
+let stars = [], rocks = [], parts = [];
+let score = 0, collected = 0, nearMiss = 0, lives = 3;
+let t = 0, over = false, won = false, last = performance.now();
+let rockTimer = 0, starTimer = 0, flash = 0;
+
+function resetShip() {
+  // circular orbit start: position above planet, tangential velocity
+  const r = 250;
+  ship = { x: CX, y: CY - r, vx: Math.sqrt(GM / r), vy: 0, ang: 0, r: 12,
+           thrust: false, inv: 2.0 };
+  ship.ang = Math.PI / 2; // heading along motion (right)
+}
+function spawnStar() {
+  const a = Math.random() * Math.PI * 2, r = 150 + Math.random() * 190;
+  stars.push({ x: CX + Math.cos(a) * r, y: CY + Math.sin(a) * r, r: 11,
+               tw: Math.random() * 6.28, got: false });
+}
+function spawnRock() {
+  const edge = Math.floor(Math.random() * 4);
+  let x, y;
+  if (edge === 0) { x = -30; y = Math.random() * H; }
+  else if (edge === 1) { x = W + 30; y = Math.random() * H; }
+  else if (edge === 2) { x = Math.random() * W; y = -30; }
+  else { x = Math.random() * W; y = H + 30; }
+  const tx = CX + (Math.random() - 0.5) * 300, ty = CY + (Math.random() - 0.5) * 300;
+  const sp = 55 + Math.random() * 45;
+  const d = Math.hypot(tx - x, ty - y);
+  rocks.push({ x, y, vx: (tx - x) / d * sp, vy: (ty - y) / d * sp,
+               r: 14 + Math.random() * 14, rot: Math.random() * 6.28,
+               vr: (Math.random() - 0.5) * 3, scored: false });
+}
+function burst(x, y, col, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.28, s = 40 + Math.random() * 160;
+    parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.6, col });
+  }
+}
+resetShip();
+for (let i = 0; i < 5; i++) spawnStar();
+
+function autopilot(dt) {
+  // keep a stable orbit: steer heading tangentially, thrust when drifting in
+  const dx = ship.x - CX, dy = ship.y - CY;
+  const r = Math.hypot(dx, dy);
+  const tx = -dy / r, ty = dx / r;           // tangential direction (counter-clockwise)
+  const want = Math.atan2(ty, tx);
+  let diff = want - ship.ang;
+  while (diff > Math.PI) diff -= 2 * Math.PI;
+  while (diff < -Math.PI) diff += 2 * Math.PI;
+  ship.ang += Math.max(-3.2 * dt, Math.min(3.2 * dt, diff));
+  const vr = (ship.vx * dx + ship.vy * dy) / r;   // radial velocity (+ = outward)
+  const vt = ship.vx * tx + ship.vy * ty;
+  const vCirc = Math.sqrt(GM / r);
+  // brake: if moving too fast for this orbit, thrust retrograde (against velocity)
+  const spd = Math.hypot(ship.vx, ship.vy);
+  if (spd > vCirc * 1.08) {
+    ship.ang = Math.atan2(-ship.vy, -ship.vx);
+    ship.thrust = true;
+  } else if (r < 195) {
+    const wa = Math.atan2(dy, dx); // outward
+    let d2 = wa - ship.ang;
+    while (d2 > Math.PI) d2 -= 2 * Math.PI;
+    while (d2 < -Math.PI) d2 += 2 * Math.PI;
+    ship.ang += Math.max(-5 * dt, Math.min(5 * dt, d2));
+    ship.thrust = true;
+  } else {
+    // thrust when falling inward or too slow tangentially; ease off when flying out fast
+    ship.thrust = (vr < -25) || (vt < vCirc * 0.94) || (r > 300 && vr < 40);
+  }
+  // nudge toward a star when it is close and safe
+  let best = null, bd = 1e9;
+  for (const s of stars) { const d = Math.hypot(s.x - ship.x, s.y - ship.y); if (d < bd) { bd = d; best = s; } }
+  if (best && bd < 130 && r > 170) {
+    const wa = Math.atan2(best.y - ship.y, best.x - ship.x);
+    let d2 = wa - ship.ang;
+    while (d2 > Math.PI) d2 -= 2 * Math.PI;
+    while (d2 < -Math.PI) d2 += 2 * Math.PI;
+    if (Math.abs(d2) < 1.1) { ship.ang += Math.max(-3.2 * dt, Math.min(3.2 * dt, d2)); ship.thrust = true; }
+  }
+  // dodge the nearest rock: steer PERPENDICULAR to its velocity, away from it
+  let rk0 = null, rd = 1e9;
+  for (const rk of rocks) {
+    const px = rk.x + rk.vx * 0.9, py = rk.y + rk.vy * 0.9;
+    const d = Math.hypot(px - ship.x, py - ship.y);
+    if (d < rd) { rd = d; rk0 = { x: px, y: py, vx: rk.vx, vy: rk.vy }; }
+  }
+  if (rk0 && rd < 170) {
+    const rl = Math.hypot(rk0.vx, rk0.vy) || 1;
+    // two perpendicular options; pick the one pointing away from the rock
+    const px1 = -rk0.vy / rl, py1 = rk0.vx / rl;
+    const away = (px1 * (ship.x - rk0.x) + py1 * (ship.y - rk0.y)) >= 0 ? 1 : -1;
+    const wa = Math.atan2(py1 * away, px1 * away);
+    let d2 = wa - ship.ang;
+    while (d2 > Math.PI) d2 -= 2 * Math.PI;
+    while (d2 < -Math.PI) d2 += 2 * Math.PI;
+    ship.ang += Math.max(-4.5 * dt, Math.min(4.5 * dt, d2));
+    ship.thrust = true;
+  }
+}
+
+function step(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!over) {
+    t += dt;
+    if (AUTO) autopilot(dt);
+    else {
+      if (keys['ArrowLeft'] || keys['a']) ship.ang -= 3.4 * dt;
+      if (keys['ArrowRight'] || keys['d']) ship.ang += 3.4 * dt;
+      ship.thrust = !!(keys[' '] || keys['ArrowUp'] || keys['w'] || mouseDown);
+    }
+    // gravity toward planet
+    const dx = CX - ship.x, dy = CY - ship.y;
+    const r = Math.max(40, Math.hypot(dx, dy));
+    const a = GM / (r * r);
+    ship.vx += dx / r * a * dt;
+    ship.vy += dy / r * a * dt;
+    if (ship.thrust) {
+      ship.vx += Math.cos(ship.ang) * 200 * dt;
+      ship.vy += Math.sin(ship.ang) * 200 * dt;
+      if (Math.random() < 0.7) parts.push({ x: ship.x - Math.cos(ship.ang) * 14,
+        y: ship.y - Math.sin(ship.ang) * 14,
+        vx: -Math.cos(ship.ang) * 90 + (Math.random() - 0.5) * 40,
+        vy: -Math.sin(ship.ang) * 90 + (Math.random() - 0.5) * 40, life: 0.35, col: '#ffb347' });
+    }
+    ship.x += ship.vx * dt; ship.y += ship.vy * dt;
+    if (ship.inv > 0) ship.inv -= dt;
+    // planet collision
+    if (r < PLANET_R + ship.r && ship.inv <= 0) { hit('planet'); }
+    // off-screen: gravity should keep you in, but clamp as a soft wall
+    if (ship.x < -40 || ship.x > W + 40 || ship.y < -40 || ship.y > H + 40) { hit('drift'); }
+    // stars
+    for (const s of stars) {
+      s.tw += dt * 4;
+      if (Math.hypot(s.x - ship.x, s.y - ship.y) < s.r + ship.r + 4) {
+        s.got = true; collected++; score += 50;
+        burst(s.x, s.y, '#ffe066', 14);
+      }
+    }
+    stars = stars.filter(s => !s.got);
+    starTimer += dt;
+    if (starTimer > 2.2 && stars.length < 6) { spawnStar(); starTimer = 0; }
+    // rocks
+    rockTimer += dt;
+    if (rockTimer > 3.0) { spawnRock(); rockTimer = 0; }
+    for (const rk of rocks) {
+      rk.x += rk.vx * dt; rk.y += rk.vy * dt; rk.rot += rk.vr * dt;
+      const d = Math.hypot(rk.x - ship.x, rk.y - ship.y);
+      if (!rk.scored && d < rk.r + ship.r + 55 && d > rk.r + ship.r) {
+        rk.scored = true; nearMiss++; score += 25;
+        burst(ship.x, ship.y, '#9fe8ff', 8);
+      }
+      if (d < rk.r + ship.r - 2 && ship.inv <= 0) { hit('rock'); rk.x = -9999; }
+    }
+    rocks = rocks.filter(rk => rk.x > -80 && rk.x < W + 80 && rk.y > -80 && rk.y < H + 80);
+    // survival tick
+    score += dt * 2;
+    if (t >= DUR) { over = true; won = true; score += 200; showMsg('SURVIVED!', '#7dffb0'); }
+  }
+  for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+  parts = parts.filter(p => p.life > 0);
+  if (flash > 0) flash -= dt;
+  draw();
+  requestAnimationFrame(step);
+}
+function hit(kind) {
+  lives--;
+  flash = 0.35;
+  window.__lastHit = { kind, r: Math.hypot(ship.x - CX, ship.y - CY).toFixed(0),
+    x: ship.x.toFixed(0), y: ship.y.toFixed(0), t: t.toFixed(1),
+    vx: ship.vx.toFixed(0), vy: ship.vy.toFixed(0) };
+  burst(ship.x, ship.y, '#ff5a5a', 26);
+  if (lives <= 0) { over = true; won = false; showMsg('GAME OVER', '#ff6b6b'); }
+  else resetShip();
+  document.getElementById('lives').textContent = '♥'.repeat(lives) + '♡'.repeat(3 - lives);
+}
+function showMsg(txt, col) {
+  const m = document.getElementById('msg');
+  m.textContent = txt; m.style.color = col; m.style.display = 'block';
+}
+function draw() {
+  ctx.fillStyle = '#050514'; ctx.fillRect(0, 0, W, H);
+  // starfield
+  ctx.fillStyle = '#fff';
+  for (let i = 0; i < 90; i++) {
+    const x = (i * 137.5) % W, y = (i * 89.3) % H;
+    ctx.globalAlpha = 0.25 + 0.55 * Math.abs(Math.sin(i * 1.7 + t * 0.8));
+    ctx.fillRect(x, y, 2, 2);
+  }
+  ctx.globalAlpha = 1;
+  // orbit guide ring
+  ctx.strokeStyle = 'rgba(159,232,255,0.25)'; ctx.setLineDash([6, 8]); ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(CX, CY, 250, 0, 6.29); ctx.stroke(); ctx.setLineDash([]);
+  // planet
+  const g = ctx.createRadialGradient(CX - 30, CY - 34, 10, CX, CY, PLANET_R + 26);
+  g.addColorStop(0, '#7ee7ff'); g.addColorStop(0.45, '#2b6fe0'); g.addColorStop(1, '#0a1e5e');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(CX, CY, PLANET_R, 0, 6.29); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(CX, CY, PLANET_R + 22, 16, -0.35, 0, 6.29); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  ctx.beginPath(); ctx.arc(CX - 34, CY - 38, 16, 0, 6.29); ctx.fill();
+  // stars to collect
+  for (const s of stars) {
+    const p = 1 + 0.25 * Math.sin(s.tw);
+    ctx.save(); ctx.translate(s.x, s.y); ctx.scale(p, p); ctx.rotate(s.tw * 0.2);
+    ctx.fillStyle = '#ffe066'; ctx.shadowColor = '#ffcf00'; ctx.shadowBlur = 14;
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a = -Math.PI / 2 + i * 1.2566, a2 = a + 0.6283;
+      ctx.lineTo(Math.cos(a) * 11, Math.sin(a) * 11);
+      ctx.lineTo(Math.cos(a2) * 4.5, Math.sin(a2) * 4.5);
+    }
+    ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+  ctx.shadowBlur = 0;
+  // asteroids
+  for (const rk of rocks) {
+    ctx.save(); ctx.translate(rk.x, rk.y); ctx.rotate(rk.rot);
+    ctx.fillStyle = '#8a7f72'; ctx.strokeStyle = '#5d5347'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = i / 8 * 6.283, rr = rk.r * (0.8 + 0.25 * Math.sin(i * 2.7));
+      ctx[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#6b6156';
+    ctx.beginPath(); ctx.arc(-rk.r * 0.3, rk.r * 0.2, rk.r * 0.22, 0, 6.29); ctx.fill();
+    ctx.restore();
+  }
+  // particles
+  for (const p of parts) {
+    ctx.globalAlpha = Math.max(0, p.life / 0.6);
+    ctx.fillStyle = p.col; ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+  // ship (skip while respawning blink)
+  if (!(ship.inv > 0 && Math.floor(t * 12) % 2 === 0)) {
+    ctx.save(); ctx.translate(ship.x, ship.y); ctx.rotate(ship.ang);
+    if (ship.thrust) {
+      ctx.fillStyle = '#ff9d00';
+      ctx.beginPath(); ctx.moveTo(-14, 5); ctx.lineTo(-26 - Math.random() * 10, 0); ctx.lineTo(-14, -5); ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = '#f2f2f2'; ctx.strokeStyle = '#222'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, 9); ctx.lineTo(-5, 0); ctx.lineTo(-10, -9); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#37c8ff'; ctx.beginPath(); ctx.arc(4, 0, 4, 0, 6.29); ctx.fill();
+    ctx.restore();
+  }
+  if (flash > 0) { ctx.fillStyle = `rgba(255,40,40,${flash})`; ctx.fillRect(0, 0, W, H); }
+  document.getElementById('score').textContent = 'SCORE ' + Math.floor(score);
+  document.getElementById('timer').textContent = Math.max(0, DUR - t).toFixed(1);
+  document.title = `ORBIT DASH score=${Math.floor(score)} t=${(DUR - t).toFixed(1)} lives=${lives} stars=${collected} near=${nearMiss} won=${won}`;
+}
+let mouseDown = false;
+addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ') e.preventDefault(); });
+addEventListener('keyup', e => { keys[e.key] = false; });
+cv.addEventListener('pointerdown', () => { mouseDown = true; });
+addEventListener('pointerup', () => { mouseDown = false; });
+window.__orbit = () => ({ score: Math.floor(score), t, lives, collected, nearMiss, over, won });
+requestAnimationFrame(step);
+</script>
+</body>
+</html>
